@@ -1,0 +1,93 @@
+name: slice-mit-stata
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/slice.yml'
+      - 'slice_stata.py'
+
+jobs:
+  slice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests rosbags==0.9.23 lz4
+
+      - name: Slice bag (100 s full, incl. wide_stereo)
+        run: python slice_stata.py
+        env:
+          THREADS: '16'
+          BLOCK_MB: '16'
+
+      - name: Slice GT and inspect
+        run: |
+          python - <<'PY'
+          import json, os, hashlib
+          gt_start = 1335965227.896298
+          rel0, rel1 = 1210.0, 1310.0
+          t0, t1 = gt_start + rel0, gt_start + rel1
+          inp = '2012-05-02-06-23-02_part2_floor2.gt.laser.poses'
+          outp = 'gt_2012-05-02-06-23-02_corridor_rel1210-1310.txt'
+          n = 0
+          with open(inp) as f, open(outp, 'w') as g:
+              g.write('# timestamp_us,x,y,yaw  (MIT Stata GT part2_floor2 slice; abs %.6f..%.6f; GT-relative %.1f..%.1f s)\n' % (t0, t1, rel0, rel1))
+              for line in f:
+                  a = line.strip().split(',')
+                  if len(a) < 4:
+                      continue
+                  t = int(a[0]) * 1e-6
+                  if t0 <= t <= t1:
+                      g.write(line if line.endswith('\n') else line + '\n')
+                      n += 1
+          print('GT slice rows', n)
+          assert n > 0
+          open('slice_info.txt', 'w').write(
+              'MIT Stata Center bag 2012-05-02-06-23-02\n'
+              'time window: GT-relative %.1f..%.1f s (100 s), abs %.6f..%.6f s\n'
+              'GT slice rows: %d\n'
+              'bag file: stata_corridor_100s_full.bag\n' % (rel0, rel1, t0, t1, n)
+          )
+          PY
+          ls -lh stata_corridor_100s_full.bag bag_summary.json gt_*.txt slice_info.txt
+          sha256sum stata_corridor_100s_full.bag | tee stata_corridor_100s_full.bag.sha256
+          cat bag_summary.json
+
+      - name: Split if > 1.9GB
+        run: |
+          mkdir -p release
+          SIZE=$(stat -c%s stata_corridor_100s_full.bag)
+          echo "bag size = $SIZE"
+          if [ "$SIZE" -gt 1900000000 ]; then
+            split -b 1500M -d -a 2 stata_corridor_100s_full.bag release/stata_corridor_100s_full.bag.part
+          else
+            cp stata_corridor_100s_full.bag release/
+          fi
+          cp bag_summary.json gt_*.txt slice_info.txt release/
+          cp stata_corridor_100s_full.bag.sha256 release/ || true
+          ls -lh release/
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" release/* \
+            --title "MIT Stata corridor 100s full bag ($TAG)" \
+            --notes "MIT Stata Center PR2 bag 2012-05-02-06-23-02, GT-relative window 1210-1310 s (100 s). Full topics including /wide_stereo. Source: Google Drive (MIT CSAIL). Dataset license CC BY 3.0; cite Fallon et al., IJRR 2013."
+
+      - name: Upload artifact backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: stata-corridor-100s-full
+          path: release/*
+          retention-days: 7

@@ -44,6 +44,7 @@ INDEX_BIN = WORK / 'index.bin'
 WINDOW_BIN = WORK / 'window_chunks.bin'
 THREADS = int(os.environ.get('THREADS', '16'))
 BLOCK = int(os.environ.get('BLOCK_MB', '16')) * 1024 * 1024
+KEEP_TOPICS = set(x.strip() for x in os.environ.get('KEEP_TOPICS', '').split(',') if x.strip())
 
 
 def log(*a):
@@ -260,6 +261,8 @@ def main():
     for cid in sorted(conns):
         c = conns[cid]
         topic = c['topic']
+        if KEEP_TOPICS and topic not in KEEP_TOPICS:
+            continue
         if topic not in topic_to_wconn:
             kwargs = dict(msgdef=c['message_definition'], md5sum=c['md5sum'])
             if c['callerid']:
@@ -309,6 +312,8 @@ def main():
                     sec, nsec = struct.unpack('<II', mf['time'][:8])
                     t = sec + nsec * 1e-9
                     if T0 <= t <= T1:
+                        if KEEP_TOPICS and conns.get(conn, {}).get('topic', '') not in KEEP_TOPICS:
+                            continue
                         wc = orig_to_wconn.get(conn)
                         if wc is None:
                             unknown_conn.add(conn)
